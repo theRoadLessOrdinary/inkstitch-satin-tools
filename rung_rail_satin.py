@@ -120,6 +120,8 @@ def normalize_rail_directions(csp0, csp1):
     examples seen so far. Detect whichever pairing (start-start/end-end vs
     start-end/end-start) is shorter and reverse csp1 if needed, so all
     downstream code can safely assume start pairs with start."""
+    if _is_closed(csp0) and _is_closed(csp1):
+        return csp0, _align_closed_rails(csp0, csp1)
     s0, e0 = np.array(csp0[0][1]), np.array(csp0[-1][1])
     s1, e1 = np.array(csp1[0][1]), np.array(csp1[-1][1])
     same_dir = np.linalg.norm(s0 - s1) + np.linalg.norm(e0 - e1)
@@ -127,6 +129,49 @@ def normalize_rail_directions(csp0, csp1):
     if opp_dir < same_dir:
         return csp0, reverse_subpath(csp1)
     return csp0, csp1
+
+
+def _is_closed(subpath):
+    pts = np.array([n[1] for n in subpath], dtype=float)
+    span = float(np.ptp(pts, axis=0).max()) if len(pts) > 1 else 0.0
+    return len(pts) > 2 and np.linalg.norm(pts[0] - pts[-1]) <= 1e-3 * span + 1e-9
+
+
+def _signed_area(rail):
+    pts = np.concatenate([tab[2] for tab in rail._tables])
+    x, y = pts[:, 0], pts[:, 1]
+    return float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))) / 2
+
+
+def _align_closed_rails(csp0, csp1):
+    """Closed rails have no ends to pair up, so run csp1 the same way round
+    as csp0 and start it at the point nearest csp0's start. The seam rung
+    then joins the two starts and pair_rails can walk both loops once."""
+    if _signed_area(Rail(csp0)) * _signed_area(Rail(csp1)) < 0:
+        csp1 = reverse_subpath(csp1)
+    rB = Rail(csp1)
+    q = np.array(csp0[0][1], dtype=float)
+    best = None
+    for i, (ts, _, pts) in enumerate(rB._tables):
+        d = np.linalg.norm(pts - q, axis=1)
+        j = int(np.argmin(d))
+        if best is None or d[j] < best[0]:
+            best = (d[j], i, float(ts[j]))
+    _, i, t = best
+    segs = list(rB.segs)
+    if t >= 1 - 1e-6:
+        i, t = (i + 1) % len(segs), 0.0
+    if t <= 1e-6:
+        segs = segs[i:] + segs[:i]
+    else:
+        left, right = bg.split_cubic(*segs[i], t)
+        segs = [right] + segs[i + 1:] + segs[:i] + [left]
+    pt = lambda p: [float(p[0]), float(p[1])]
+    nodes = [[pt(segs[0][0]), pt(segs[0][0]), pt(segs[0][1])]]
+    for k, (p0, p1, p2, p3) in enumerate(segs):
+        out = segs[k + 1][1] if k + 1 < len(segs) else p3
+        nodes.append([pt(p2), pt(p3), pt(out)])
+    return nodes
 
 
 def find_rail_indices(csp):
@@ -692,8 +737,13 @@ def apply_rungs(path_el):
     new_subpaths = []
 
     # ---- classify both ends ----
-    end0 = _classify_end(railA, railB, at_start=True, A=A)
-    end1 = _classify_end(railA, railB, at_start=False, A=A)
+    if _is_closed(csp0) and _is_closed(csp1):
+        # two rings (a letter O): no ends to taper, rungs go all the way round
+        end0, end1 = {"type": "closed", "at_start": True}, {"type": "closed", "at_start": False}
+        csp = [csp0, csp1]  # write back the aligned rails so both start at the seam rung
+    else:
+        end0 = _classify_end(railA, railB, at_start=True, A=A)
+        end1 = _classify_end(railA, railB, at_start=False, A=A)
 
     for end in (end0, end1):
         if end["type"] == "taper" and end["dual"]:
@@ -1054,7 +1104,7 @@ def _build_interior(railA, railB, end0, end1, A, B, over):
     lo = 0.0
     hi = railA.length
     for end in (end0, end1):
-        if end["type"] == "point":
+        if end["type"] in ("point", "closed"):
             continue
         if end["type"] == "taper":
             if end["taper_rail"] == "A":
@@ -1132,7 +1182,7 @@ def _build_interior(railA, railB, end0, end1, A, B, over):
     k0, k1 = ks[0], ks[-1]
 
     chosen = []
-    if start_point:
+    if start_point or end0["type"] == "closed":  # closed: the seam rung
         chosen.append(k0)  # the rung nearest the tail tip
     target = progress[k0] + spacing
     stop = progress[k1] - spacing * 0.5
