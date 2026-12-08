@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<inkscape-extension xmlns="http://www.inkscape.org/namespace/inkscape/extension">
+	<name>Trim Under Shape</name>
+	<id>maps_edge.trim_under_shape</id>
+	<effect needs-live-preview="false">
+		<object-type>all</object-type>
+		<effects-menu>
+			<submenu name="Map's Edge Tools" translatable="no">
+				<submenu name="Embroidery" translatable="no">
+					<submenu name="Satin" translatable="no" />
+				</submenu>
+			</submenu>
+		</effects-menu>
+		<menu-tip>Select one closed shape (topmost) and the paths, satin columns or groups under it. Items the shape fully covers are deleted. Items it partly covers are cut at its outline: satin columns become separate columns, running stitch keeps only its outside pieces. The shape is deleted, as Difference does.</menu-tip>
+	</effect>
+	<script>
+		<command location="inx" interpreter="python">trim_under_shape.py</command>
+	</script>
+</inkscape-extension>

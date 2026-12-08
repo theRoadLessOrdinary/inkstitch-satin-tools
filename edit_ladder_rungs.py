@@ -143,6 +143,10 @@ class EditLadderRungs(EffectExtension):
                 if not hasattr(e, "to_path_element"):
                     raise inkex.AbortExtension(f"{name_of(e)} is not a path or a shape.")
                 path_el = e.to_path_element()
+                # to_path_element keeps only style and transform; keep id, fill="..." and Ink/Stitch attributes too.
+                for key, value in e.attrib.items():
+                    if key not in ("x", "y", "width", "height", "rx", "ry", "cx", "cy", "r", "x1", "y1", "x2", "y2", "points") and key not in path_el.attrib:
+                        path_el.set(key, value)
                 e.replace_with(path_el)
                 e = path_el
             n = len(e.path.to_absolute().to_superpath())

@@ -2,6 +2,8 @@
 
 Inkscape extensions for building and adjusting **satin columns** for [Ink/Stitch](https://inkstitch.org). A satin column here is one path made of two rail subpaths plus the cross-tie "rung" subpaths that Ink/Stitch uses to shape the stitches. Sometimes it is called a ladder.
 
+![Edit Ladder Rungs building the rungs between two rails](docs/demo.gif)
+
 | Menu entry | What it does | Extension ID |
 |---|---|---|
 | **Satin Rail Tools** | One dialog with a tab for seven of the tools below | `maps_edge.satin_tools` |
@@ -18,6 +20,7 @@ Inkscape extensions for building and adjusting **satin columns** for [Ink/Stitch
 | **Taper Join at Crossing** | Tapers the under column's rails to one point on the over column | `maps_edge.taper_join` |
 | **Clip Under to Over** | Clips the under column at the over column so satin fill reaches the tip | `maps_edge.clip_to_over` |
 | **Reroute Rail Along Shape** | Sends a rail around a closed shape instead of through it, like Difference does for a filled area | `maps_edge.reroute_rail` |
+| **Trim Under Shape** | Trims everything under a closed shape, groups included: covered items are deleted, satins are cut into columns that end at the outline | `maps_edge.trim_under_shape` |
 | Angle Rungs | Sets every rung to one angle across the column. No menu entry of its own: it is a tab in **Satin Rail Tools** | (in `maps_edge.satin_tools`) |
 
 All menu entries are under **Extensions > Map's Edge Tools > Embroidery > Satin**. Every tool is also a button on the [Map's Edge Tool Panel](https://github.com/theRoadLessOrdinary/maps-edge-panel).
@@ -259,6 +262,17 @@ Run it once per crossing.
 - On a satin column only the two rails are rerouted. Rungs are left as they are, so a rung inside the shape stays there.
 - The shape is deleted, as Difference does.
 
+## Trim Under Shape
+
+**Select** one closed shape plus the items under it: paths, satin columns, or groups of them nested to any depth. The shape has to be the topmost selected item. No dialog opens.
+
+- Anything the shape fully covers is deleted.
+- A satin column the shape crosses on both rails the same number of times is split at the outline into separate columns, and the covered pieces are deleted.
+- A satin column the shape bites on one side only gets the covered part of that rail replaced by the shape's edge, as Reroute Rail Along Shape does.
+- On each cut satin piece, rungs that touch the shape, miss a rail or are longer than a rail are deleted. A rail left wholly under the shape is replaced by the shape's edge, and a piece whose other rail is under 0.5 mm long is deleted as a sliver.
+- Other open paths (running stitch) keep only their pieces outside the shape.
+- The shape is deleted, as Difference does.
+
 ## Files
 
 | File | Purpose |
@@ -280,6 +294,7 @@ Run it once per crossing.
 | `taper_join.inx`, `taper_join.py` | **Taper Join at Crossing** |
 | `clip_to_over.inx`, `clip_to_over.py` | **Clip Under to Over** |
 | `reroute_rail.inx`, `reroute_rail.py` | **Reroute Rail Along Shape** |
+| `trim_under_shape.inx`, `trim_under_shape.py` | **Trim Under Shape** |
 
 ## Known limits
 
@@ -288,6 +303,7 @@ Run it once per crossing.
 - Cross-Splice joins with straight connectors and does not match curve arcs at the joint.
 - Touch Rails extends rail tips with straight lines.
 - Reroute Rail Along Shape always takes the shorter way around the shape. When the rail enters and leaves through different holes of a shape, that piece is cut out instead of rerouted.
+- Trim Under Shape leaves a closed path (a fill) that the shape only partly covers as it is, and lists it in a message.
 - Weave Paths and Taper Join rely on selection order, which Inkscape does not guarantee in every case.
 - Only the stated selections are supported. Anything else stops with an error message and leaves the document unchanged.
 

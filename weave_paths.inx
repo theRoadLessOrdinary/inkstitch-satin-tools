@@ -4,7 +4,8 @@
 	<name>Weave Paths</name>
 	<id>maps_edge.weave_paths</id>
 
-	<param name="help" type="description">Select 2 or more open paths that cross each other (e.g. strands of a knot/braid) and run. Each strand is cut with gaps wherever it passes under another, alternating over/under along its own length, so the strands read as physically woven together.</param>
+	<param name="help" type="description">Select the closed outlines of strands that cross each other (a knot or braid; a strand may also cross itself) and run. Each strand alternates over/under along its length. Where it goes under, its outline is cut and closed along the edge of the strand on top. Each piece becomes its own closed path.</param>
+    <param name="gap" type="float" min="0" max="100" precision="2" gui-text="Gap from top strand (mm):">0</param>
 
 	<effect>
 		<object-type>all</object-type>

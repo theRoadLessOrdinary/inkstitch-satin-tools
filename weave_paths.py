@@ -1,43 +1,20 @@
 #!/usr/bin/env python3
 """
-Weave Paths (Ink/Stitch satin column helper)
+Weave Paths (Ink/Stitch helper)
 
-Select 2+ open paths that cross each other (e.g. strands of a decorative
-knot/braid) and run. Produces the visual effect of the strands physically
-weaving over and under each other at every crossing, by cutting a gap in
-whichever strand is "under" at each one - the same effect as manually
-double-clicking to add nodes and deleting the hidden segment, done for
-every crossing at once.
+Select the closed outlines of 2+ strands that cross (e.g. a knot or braid; a
+strand may also cross itself) and run. Each strand alternates over -> under ->
+over along its own length. Where a strand goes under, its outline is cut and
+closed along the edge of the strand on top, pushed out by the Gap setting
+(mm, 0 = touching). Each cut piece becomes its own closed path.
 
-Algorithm (confirmed with the user against a real 3-strand test file
-before building this):
-
-- Paths are processed one at a time, in SELECTION order (the order
-  `self.svg.selection` iterates them - same unverified click-order
-  assumption already relied on elsewhere in this extension set, e.g.
-  Cross-Splice Rails' `--id` handling).
-- For the path currently being processed, its crossings with every other
-  selected path are visited in the order they occur along ITS OWN length
-  (start to end), and alternate over -> under -> over -> under, starting
-  at "over".
-- A crossing is one shared fact between exactly two paths, not two
-  independent decisions: if a crossing was already resolved while an
-  earlier path was being processed, the current path inherits the
-  (guaranteed opposite) outcome for free and this does NOT consume a
-  step in its own toggle - only genuinely fresh crossings do. Verified
-  against knot-test.svg's 3-strand case: treating every crossing as
-  fresh (no inheritance) produces direct contradictions after the very
-  first crossing; skipping already-resolved ones does not, for any
-  selection order.
-- "over": the OTHER path gets the gap, sized to 1.5x the CURRENT path's
-  own stroke width (the current path is the one staying visually on
-  top, so the gap in the other path must be wide enough that its own
-  stroke doesn't peek out from under it).
-- "under": the CURRENT path gets the gap instead, sized to 1.5x the
-  OTHER path's stroke width, for the same reason in reverse.
-
-Each cut path is split into separate open PathElements (one per surviving
-piece), replacing the original.
+How it works: wherever two outlines meet, the stretch of one outline that lies
+inside the other band is found. Each crossing has 4 such stretches, 2 for each
+strand part. The order of crossings along a strand comes from the outline
+running out along one side and back along the other. Each strand has a phase
+(starts over or under), solved together so both parts at every crossing
+disagree; the first selected strand starts "over". The under part loses its 2
+stretches, and the top part's 2 stretches become the cut ends.
 """
 import os
 import sys
@@ -47,27 +24,23 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
 import inkex
 from inkex import EffectExtension, ShapeElement, PathElement
-from inkex.paths import CubicSuperPath
 
 import bezier_geom as bg
 import rung_rail_satin as rrs
 
-GAP_WIDTH_MULT = 1.5
 POINT_DEDUP_TOL = 1e-2  # doc units - merges an intersection reported twice
-                          # (e.g. right at a segment boundary) into one
+                        # (e.g. right at a segment boundary) into one
 
 
-def stroke_width(el):
-    return rrs.stroke_width(el)
-
-
-def find_crossings(railA, railB):
+def find_crossings(railA, railB, same=False):
     """All intersections between two Rail objects, as (sA, sB, point) in
     each rail's own arc-length parametrization."""
     hits = []
     for i, segA in enumerate(railA.segs):
         tsA, arclenA, _ = railA._tables[i]
         for j, segB in enumerate(railB.segs):
+            if same and (j <= i + 1 or (i == 0 and j == len(railA.segs) - 1)):
+                continue  # a loop against itself: skip each segment and its neighbours
             tsB, arclenB, _ = railB._tables[j]
             raw = bg.cubic_intersect(
                 tuple(map(tuple, segA)), tuple(map(tuple, segB))
@@ -87,45 +60,6 @@ def _dedup_by_point(hits):
             continue
         out.append((sA, sB, pt))
     return out
-
-
-def _crossing_key(i, j, pt):
-    a, b = (i, j) if i < j else (j, i)
-    return (a, b, round(pt[0], 1), round(pt[1], 1))
-
-
-def resolve_weave(items):
-    """items: list of dicts each with a 'rail' (Rail). Returns cuts: list
-    (parallel to items) of [(s, half_width), ...] to remove from each
-    item's own arc length."""
-    n = len(items)
-    cuts = [[] for _ in range(n)]
-    resolved = {}
-
-    for i in range(n):
-        entries = []
-        for j in range(n):
-            if i == j:
-                continue
-            for (s_self, s_other, pt) in find_crossings(items[i]["rail"], items[j]["rail"]):
-                entries.append({"other": j, "s_self": s_self, "point": pt})
-        entries.sort(key=lambda e: e["s_self"])
-
-        toggle = "over"
-        for e in entries:
-            j = e["other"]
-            key = _crossing_key(i, j, e["point"])
-            if key in resolved:
-                outcome = resolved[key][i]
-            else:
-                outcome = toggle
-                resolved[key] = {i: outcome, j: ("under" if outcome == "over" else "over")}
-                toggle = "under" if toggle == "over" else "over"
-            if outcome == "under":
-                half_width = GAP_WIDTH_MULT * items[j]["sw"] / 2.0
-                cuts[i].append((e["s_self"], half_width))
-
-    return cuts
 
 
 def _s_to_seg_t(rail, s):
@@ -172,78 +106,352 @@ def crop_subpath(rail, s0, s1):
     return nodes
 
 
-def apply_weave_cuts(rail, cuts):
-    """cuts: list of (s, half_width). Returns list of CSP subpaths for the
-    surviving pieces after removing each cut interval (merging overlaps)."""
-    intervals = []
-    for s, hw in cuts:
-        intervals.append((max(0.0, s - hw), min(rail.length, s + hw)))
-    intervals.sort()
-    merged = []
-    for s0, s1 in intervals:
-        if merged and s0 <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], s1))
-        else:
-            merged.append((s0, s1))
+def _offset_nodes(nodes, d):
+    """Shift each CSP node and its handles sideways by d (left of travel)."""
+    out = []
+    for k, node in enumerate(nodes):
+        pin, pt, pout = (np.array(q, dtype=float) for q in node)
+        t = pout - pin
+        if np.linalg.norm(t) < 1e-12:
+            a = nodes[k - 1][1] if k else node[1]
+            b = nodes[k + 1][1] if k + 1 < len(nodes) else node[1]
+            t = np.array(b, dtype=float) - np.array(a, dtype=float)
+        n = rrs.unit_normal(t) * d
+        out.append([list(pin + n), list(pt + n), list(pout + n)])
+    return out
 
-    pieces = []
-    cursor = 0.0
-    for s0, s1 in merged:
-        if s0 > cursor + 1e-6:
-            pieces.append(crop_subpath(rail, cursor, s0))
-        cursor = s1
-    if cursor < rail.length - 1e-6:
-        pieces.append(crop_subpath(rail, cursor, rail.length))
+
+def _poly_hits(P, Q):
+    """Fractional point indexes along polyline P where it crosses polyline Q."""
+    a, r = P[:-1][:, None], (P[1:] - P[:-1])[:, None]
+    c, q = Q[:-1][None], (Q[1:] - Q[:-1])[None]
+    w = c - a
+    den = r[..., 0] * q[..., 1] - r[..., 1] * q[..., 0]
+    ok = np.abs(den) > 1e-15
+    den = np.where(ok, den, 1.0)
+    t = (w[..., 0] * q[..., 1] - w[..., 1] * q[..., 0]) / den
+    u = (w[..., 0] * r[..., 1] - w[..., 1] * r[..., 0]) / den
+    I, J = np.nonzero(ok & (t >= 0) & (t < 1) & (u >= 0) & (u < 1))
+    return I + t[I, J]
+
+
+def _crop_loop(rail, s0, s1):
+    """CSP nodes along a closed rail from s0 forward to s1, wrapping past the start."""
+    L = rail.length
+    s0 %= L
+    s1 = s0 + (s1 - s0) % L
+    if s1 <= L:
+        return crop_subpath(rail, s0, s1)
+    a, b = crop_subpath(rail, s0, L), crop_subpath(rail, 0.0, s1 - L)
+    a[-1][2] = b[0][2]
+    return a + b[1:]
+
+
+def _reverse(nodes):
+    return [[o, p, i] for i, p, o in reversed(nodes)]
+
+
+def _join(parts):
+    """Concatenate node lists whose ends meet into one closed node list."""
+    out = [list(map(list, n)) for n in parts[0]]
+    for nodes in parts[1:]:
+        out[-1][2] = list(nodes[0][2])
+        out += [list(map(list, n)) for n in nodes[1:]]
+    out[-1][1] = list(out[0][1])
+    return out
+
+
+def _signed_area(poly):
+    x, y = poly[:, 0], poly[:, 1]
+    return 0.5 * float(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y))
+
+
+def _winding(poly, q):
+    a = poly - q
+    b = np.roll(a, -1, axis=0)
+    ang = np.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], np.sum(a * b, axis=1))
+    return int(round(float(np.sum(ang)) / (2 * np.pi)))
+
+
+class Loop:
+    """One selected strand outline: a closed rail plus its outline polygon."""
+
+    def __init__(self, el):
+        csp = el.path.to_absolute().transform(el.composed_transform()).to_superpath()
+        if len(csp) != 1:
+            raise inkex.AbortExtension(
+                f"Each selected path must be one closed outline ({el.get_id()} has {len(csp)} parts)."
+            )
+        sp = [list(map(list, n)) for n in csp[0]]
+        if np.linalg.norm(np.subtract(sp[-1][1], sp[0][1])) > 1e-9:
+            sp[-1][2] = list(sp[-1][1])
+            sp.append([list(sp[0][1])] * 3)
+        self.el = el
+        self.rail = rrs.Rail(sp)
+        self.poly = np.concatenate([t[2] for t in self.rail._tables])
+        # +1 when the left normal points out of the band, -1 when it points in
+        self.out = -1.0 if _signed_area(self.poly) > 0 else 1.0
+
+    def outward(self, s):
+        pt, t = self.rail.point_tangent(s % self.rail.length)
+        return np.array(pt, dtype=float), rrs.unit_normal(t) * self.out
+
+
+def _abort_layout():
+    raise inkex.AbortExtension(
+        "Couldn't sort out the crossings. Check that each strand is one closed outline, "
+        "and that no two crossings overlap each other."
+    )
+
+
+def _strand_order(seq):
+    """Passages along a strand, from the passages met going round its outline.
+    The outline runs out along one side and back along the other, so a passage
+    through both sides of the band shows up twice, mirrored. A passage seen once
+    (a strand end tucked into another band, or one side only grazing it) is
+    placed by where it falls on its side. Returns None if no split fits."""
+    n = len(seq)
+    twice = {x for x in seq if seq.count(x) == 2}
+    for r in range(max(n, 1)):
+        rot = seq[r:] + seq[:r]
+        for cut in range(n + 1):
+            a, b = rot[:cut], rot[cut:][::-1]
+            if [x for x in a if x in twice] != [x for x in b if x in twice] or \
+                    len([x for x in a if x in twice]) != len(twice):
+                continue
+            out, i, j = [], 0, 0
+            while i < len(a) or j < len(b):
+                if i < len(a) and a[i] not in twice:
+                    out.append(a[i]); i += 1
+                elif j < len(b) and b[j] not in twice:
+                    out.append(b[j]); j += 1
+                else:
+                    out.append(a[i]); i += 1; j += 1
+            return out
+    return None
+
+
+def find_weave(loops):
+    """Find every crossing between strand outlines (a strand may cross itself).
+    Returns (hits, intervals, crossings, orders):
+      hits: (loop a, s on a, loop b, s on b) where two outlines meet.
+      intervals: (loop, s0, s1, hit0, hit1), each a stretch of one outline that lies
+        inside another band (or another stretch of its own band).
+      crossings: per crossing, ([interval ids of part 0], [interval ids of part 1]).
+      orders: per loop, its passages (crossing, part) in order along the strand."""
+    hits = []
+    for a in range(len(loops)):
+        for b in range(a, len(loops)):
+            L = loops[a].rail.length
+            for sa, sb, _ in find_crossings(loops[a].rail, loops[b].rail, same=a == b):
+                if a == b and min(abs(sa - sb), L - abs(sa - sb)) < 1e-3 * L:
+                    continue  # where the outline closes on itself, not a crossing
+                hits.append((a, sa, b, sb))
+    ends = [[] for _ in loops]
+    for h, (a, sa, b, sb) in enumerate(hits):
+        ends[a].append((sa, h))
+        ends[b].append((sb, h))
+
+    intervals, by_hit = [], {}
+    for li, lp in enumerate(loops):
+        es = sorted(ends[li])
+        L = lp.rail.length
+        for k in range(len(es)):
+            (s0, h0), (s1, h1) = es[k], es[(k + 1) % len(es)]
+            s1 = s1 if k + 1 < len(es) else s1 + L
+            other = {hits[h0][0], hits[h0][2]} & {hits[h1][0], hits[h1][2]}
+            pt, n = lp.outward((s0 + s1) / 2.0)
+            q = pt + n * max(1e-4 * L, 1e-6)
+            if not any(_winding(loops[o].poly, q) for o in other):
+                continue
+            iv = len(intervals)
+            intervals.append((li, s0, s1, h0, h1))
+            for h in (h0, h1):
+                by_hit.setdefault(h, []).append(iv)
+    if len(by_hit) != len(hits) or any(len(v) != 2 for v in by_hit.values()):
+        _abort_layout()
+
+    crossings, cross_of = [], {}
+    for start in range(len(intervals)):
+        if start in cross_of:
+            continue
+        parts, iv, h = ([], []), start, intervals[start][3]
+        while iv not in cross_of:
+            cross_of[iv] = len(crossings)
+            parts[len(parts[0]) - len(parts[1])].append(iv)
+            h = intervals[iv][4] if intervals[iv][3] == h else intervals[iv][3]
+            iv = next(j for j in by_hit[h] if j != iv)
+        if len(parts[0]) != len(parts[1]) or len(parts[0]) not in (1, 2):
+            _abort_layout()
+        crossings.append(parts)
+
+    orders = []
+    for li in range(len(loops)):
+        seq = [(cross_of[iv], int(iv in crossings[cross_of[iv]][1]))
+               for iv in sorted((iv for iv, t in enumerate(intervals) if t[0] == li),
+                                key=lambda iv: intervals[iv][1])]
+        order = _strand_order(seq)
+        if order is None:
+            _abort_layout()
+        orders.append(order)
+    return hits, intervals, crossings, orders
+
+
+def resolve_weave(orders):
+    """Pick which part is on top at each crossing so every strand alternates
+    over/under along its length. Returns {crossing: part on top}."""
+    pos = {p: (li, k) for li, order in enumerate(orders) for k, p in enumerate(order)}
+    phase = [None] * len(orders)
+    for start in range(len(orders)):
+        if phase[start] is not None:
+            continue
+        phase[start] = 0
+        queue = [start]
+        while queue:
+            li = queue.pop()
+            for k, (c, p) in enumerate(orders[li]):
+                lj, kj = pos[(c, 1 - p)]
+                if phase[lj] is None:
+                    phase[lj] = (phase[li] + k + kj + 1) % 2
+                    queue.append(lj)
+    top = {}
+    for li, order in enumerate(orders):
+        for k, (c, p) in enumerate(order):
+            if c not in top:
+                top[c] = p if (k + phase[li]) % 2 == 0 else 1 - p
+    return top
+
+
+def _trim(loops, li, s, back, cap_poly, reach, step):
+    """Arc length on loop li nearest s (searching backward if back, else forward)
+    where its outline meets the polyline cap_poly."""
+    ss = np.linspace(s - reach, s, int(reach / step) + 2) if back else \
+        np.linspace(s, s + reach, int(reach / step) + 2)
+    side = np.array([loops[li].outward(x)[0] for x in ss])
+    found = [float(np.interp(i, np.arange(len(ss)), ss)) for i in _poly_hits(side, cap_poly)]
+    if not found:
+        raise inkex.AbortExtension("The gap is too large for one of the crossings. Try a smaller gap.")
+    return max(found) if back else min(found)
+
+
+def weave_pieces(loops, li, hits, intervals, crossings, top, gap):
+    """Closed node lists for strand li after cutting it where it goes under.
+    Returns None when the strand is never under."""
+    removed = sorted((iv for c, parts in enumerate(crossings)
+                      for iv in parts[1 - top[c]] if intervals[iv][0] == li),
+                     key=lambda iv: intervals[iv][1])
+    if not removed:
+        return None
+    cap_at = {}
+    for c, parts in enumerate(crossings):
+        for iv in parts[top[c]]:
+            cap_at[(c, intervals[iv][3])] = iv
+            cap_at[(c, intervals[iv][4])] = iv
+    cross_of = {iv: c for c, parts in enumerate(crossings) for p in parts for iv in p}
+    L = loops[li].rail.length
+    step = L / 4000.0
+
+    # kept arc k runs from the end of removed[k] to the start of removed[k + 1]
+    n = len(removed)
+    arcs = [[intervals[removed[k]][2], intervals[removed[(k + 1) % n]][1]] for k in range(n)]
+    for a in arcs:
+        if a[1] < a[0]:
+            a[1] += L
+    arc_after = {intervals[iv][4]: k for k, iv in enumerate(removed)}
+
+    caps = {}  # arc k -> cap nodes from its end to the start of the next arc
+    for k in range(n):
+        h = intervals[removed[(k + 1) % n]][3]
+        cap = cap_at.get((cross_of[removed[(k + 1) % n]], h))
+        if cap is None:
+            _abort_layout()
+        m, c0, c1, ch0, ch1 = intervals[cap]
+        h2 = ch1 if ch0 == h else ch0
+        if h2 not in arc_after:
+            _abort_layout()
+        caps[k] = (cap, h, h2, arc_after[h2])
+
+    if gap > 0:
+        for k, (cap, h, h2, k2) in list(caps.items()):
+            m, c0, c1, _, _ = intervals[cap]
+            reach = (c1 - c0) + 4 * gap
+            ms = np.linspace(c0 - reach, c1 + reach, int((c1 - c0 + 2 * reach) / step) + 2)
+            cap_poly = np.array([loops[m].outward(x)[0] + loops[m].outward(x)[1] * gap for x in ms])
+            arcs[k][1] = _trim(loops, li, arcs[k][1], True, cap_poly, reach, step)
+            arcs[k2][0] = _trim(loops, li, arcs[k2][0], False, cap_poly, reach, step)
+            caps[k] = (cap, h, h2, k2, ms, cap_poly)
+
+    pieces, seen = [], set()
+    for start in range(n):
+        if start in seen:
+            continue
+        parts, k = [], start
+        while k not in seen:
+            seen.add(k)
+            s0, s1 = arcs[k]
+            if s1 - s0 < 1e-6:
+                raise inkex.AbortExtension("The gap is too large for one of the crossings. Try a smaller gap.")
+            parts.append(_crop_loop(loops[li].rail, s0, s1))
+            cap, h, h2, k2 = caps[k][:4]
+            m, c0, c1, ch0, _ = intervals[cap]
+            if gap > 0:
+                ms, cap_poly = caps[k][4:]
+                a = parts[-1][-1][1]
+                b = loops[li].outward(arcs[k2][0])[0]
+                ia = int(np.argmin(np.linalg.norm(cap_poly - a, axis=1)))
+                ib = int(np.argmin(np.linalg.norm(cap_poly - b, axis=1)))
+                lo, hi = sorted((ms[ia], ms[ib]))
+                nodes = _offset_nodes(_crop_loop(loops[m].rail, lo, hi), loops[m].out * gap)
+                if ms[ia] > ms[ib]:
+                    nodes = _reverse(nodes)
+                nodes[0][1], nodes[-1][1] = list(a), list(b)
+            else:
+                nodes = _crop_loop(loops[m].rail, c0, c1)
+                if ch0 != h:
+                    nodes = _reverse(nodes)
+            parts.append(nodes)
+            k = k2
+        pieces.append(_join(parts))
     return pieces
 
 
 class WeavePaths(EffectExtension):
+    def add_arguments(self, pars):
+        pars.add_argument("--gap", type=float, default=0.0)
 
     def effect(self):
-        sel = list(self.svg.selection.get(ShapeElement))
-        if len(sel) < 2:
-            raise inkex.AbortExtension(
-                "Select 2 or more open paths that cross each other."
-            )
-
-        items = []
+        sel = [e for e in self.svg.selection.get(ShapeElement)]
+        if len(sel) < 1:
+            raise inkex.AbortExtension("Select the strand outlines to weave.")
+        loops = []
         for e in sel:
             if not isinstance(e, PathElement):
-                if hasattr(e, "to_path_element"):
-                    e = e.to_path_element()
-                else:
-                    raise inkex.AbortExtension(
-                        "All selected objects must be paths (or shapes convertible to paths)."
-                    )
-            abs_path = e.path.to_absolute().transform(e.composed_transform())
-            csp = abs_path.to_superpath()
-            if len(csp) != 1:
-                raise inkex.AbortExtension(
-                    f"Each selected path must be a single open subpath (found {len(csp)} on one selection)."
-                )
-            items.append({
-                "el": e,
-                "sw": stroke_width(e),
-                "rail": rrs.Rail(csp[0]),
-            })
+                if not hasattr(e, "to_path_element"):
+                    raise inkex.AbortExtension("All selected objects must be paths.")
+                e = e.to_path_element()
+            loops.append(Loop(e))
 
-        cuts = resolve_weave(items)
-
-        for item, item_cuts in zip(items, cuts):
-            pieces = apply_weave_cuts(item["rail"], item_cuts)
-            el = item["el"]
+        hits, intervals, crossings, orders = find_weave(loops)
+        if not crossings:
+            raise inkex.AbortExtension("The selected outlines don't cross.")
+        top = resolve_weave(orders)
+        gap = max(0.0, self.svg.unittouu(f"{self.options.gap}mm"))
+        for li, lp in enumerate(loops):
+            pieces = weave_pieces(loops, li, hits, intervals, crossings, top, gap)
+            if pieces is None:
+                continue
+            el = lp.el
             parent = el.getparent()
             idx = list(parent).index(el)
-            if not pieces:
-                el.delete()
-                continue
-            for k, subpath in enumerate(pieces):
-                new_el = el.copy() if k > 0 else el
-                new_el.path = rrs.make_csp([subpath]).to_path()
+            for k, nodes in enumerate(pieces):
+                new_el = el.copy()
+                path = rrs.make_csp([nodes]).to_path()
+                path.append(inkex.paths.ZoneClose())
+                new_el.path = path
                 new_el.transform = -parent.composed_transform()
-                if k > 0:
-                    new_el.set_id(f"{el.get_id()}_w{k}")
-                    parent.insert(idx + k, new_el)
+                new_el.set_id(f"{el.get_id()}_w{k}")
+                parent.insert(idx + k + 1, new_el)
+            el.delete()
 
 
 if __name__ == "__main__":
