@@ -1,5 +1,7 @@
 # Ink/Stitch Satin Tools
 
+**Made for [Ink/Stitch](https://inkstitch.org) machine embroidery.**
+
 Inkscape extensions for building and adjusting **satin columns** for [Ink/Stitch](https://inkstitch.org). A satin column here is one path made of two rail subpaths plus the cross-tie "rung" subpaths that Ink/Stitch uses to shape the stitches. Sometimes it is called a ladder.
 
 ![Edit Ladder Rungs building the rungs between two rails](docs/demo.gif)
